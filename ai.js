@@ -1,6 +1,15 @@
 // ai.js — Mistral summarization + signal generation
 import { Mistral } from "@mistralai/mistralai";
-import { guardModalities, hasUnsupportedModalityClaim, guardFundingRound } from "./accuracy.js";
+import {
+  guardModalities,
+  hasUnsupportedModalityClaim,
+  guardFundingRound,
+  guardModelModality,
+  guardAccessClaims,
+  guardFundingSource,
+  loadVendorFacts,
+  sourceOnlyCopy,
+} from "./accuracy.js";
 
 let client;
 function getClient() {
@@ -363,19 +372,46 @@ Rules:
       const h = guardModalities(n.headline, src ? `${src.title} ${src.summary}` : "");
       if (h) n.headline = h;
     }
-    result.tools.items = result.tools.items.filter(t => {
+    const keptTools = [];
+    for (const t of result.tools.items) {
       const src = bySrc.get(t.url);
       const srcText = src ? `${src.title} ${src.summary}` : "";
       if (hasUnsupportedModalityClaim(t.description, srcText) || hasUnsupportedModalityClaim(t.useCase, srcText)) {
         console.warn(`  [guard] dropped tool with unsupported model capability: ${t.name}`);
-        return false;
+        continue;
       }
       const d = guardClaims(t.description, src);
       const u = guardClaims(t.useCase, src);
-      if (!d || !u) { console.warn(`  [guard] dropped tool with unsupported figures: ${t.name}`); return false; }
-      t.description = d; t.useCase = u;
-      return true;
-    });
+      if (!d || !u) { console.warn(`  [guard] dropped tool with unsupported figures: ${t.name}`); continue; }
+      // The tool's own page, not the headline, settles what the model accepts,
+      // what it produces and what it can be run on.
+      const facts = await loadVendorFacts(t.url);
+      const holdsUp =
+        guardModelModality(d, facts) === d &&
+        guardModelModality(u, facts) === u &&
+        guardAccessClaims(d, facts) === d &&
+        guardAccessClaims(u, facts) === u;
+      if (holdsUp) {
+        keptTools.push({ ...t, description: d, useCase: u });
+        continue;
+      }
+      if (facts) {
+        // The page was read and does not support the copy: the claim is ours, so
+        // the item goes.
+        console.warn(`  [guard] dropped tool whose own page does not support its copy: ${t.name}`);
+        continue;
+      }
+      // The page could not be read, which supports no claim either, but the item
+      // is real: keep it on the feed's own headline and add nothing of our own.
+      const attributed = sourceOnlyCopy({ ...t, description: d, useCase: u }, src);
+      if (!attributed) {
+        console.warn(`  [guard] dropped tool with an unreadable page and no source headline: ${t.name}`);
+        continue;
+      }
+      console.warn(`  [guard] ${t.name}: page unreadable, copy limited to the source headline`);
+      keptTools.push(attributed);
+    }
+    result.tools.items = keptTools;
     if (result.tools.items.length < 1) throw Object.assign(new Error("AI output rejected: no grounded tools"), { code: "ECONNRESET" });
     for (const b of result.signal.bullets) if (EXTREME_RE.test(b)) throw Object.assign(new Error("AI output rejected: extreme claim in signal"), { code: "ECONNRESET" });
     const allText = [...rawNews, ...rawTools].map(i => `${i.title} ${i.summary}`).join(" ");
@@ -427,7 +463,7 @@ function headlineFallbackItem(src) {
   const amount = (text.match(/[$€£]\s?\d+(?:[.,]\d+)?\s?(?:m|b|mn|bn|million|billion)\b/i) || [""])[0].replace(/\s+/g, " ").trim();
   const stage = (text.match(/\b(pre-seed|seed|series\s?[a-f]|growth round|debt financing)\b/i) || [""])[0];
   const rounded = guardFundingRound({ company, stage: stage ? stage[0].toUpperCase() + stage.slice(1) : "" }, text);
-  return {
+  return guardFundingSource({
     company,
     amount,
     stage: rounded.stage,
@@ -436,7 +472,7 @@ function headlineFallbackItem(src) {
     url: src.url,
     _key: src.url,
     recap: true,
-  };
+  }, text);
 }
 
 async function pickFundingPass(rawFunding, rawNews, seen = {}, isSeenFn = () => false) {
@@ -470,9 +506,9 @@ Return ONLY valid JSON, no backticks:
         const invOk = inv && !looksIncomplete(inv) && text.toLowerCase().includes(inv.toLowerCase().split(/[,&]| and /)[0].trim().slice(0, 14));
         const clean = v => (/^(undisclosed|unknown|n\/a|none)$/i.test(String(v || "").trim()) ? "" : v);
         const item = { ...f, named, valuationOnly, talks, stage: clean(f.stage), investors: invOk ? clean(f.investors) : "", amount: amountOk ? f.amount : "undisclosed", description: guardClaims(f.description, src), url: src.url, _key: src.url };
-        return guardFundingRound(item, text);
+        return guardFundingSource(guardFundingRound(item, text), text);
       })
-      
+      .filter(Boolean)
       .filter(f => !looksIncomplete(f.description))
       .filter(f => !f.valuationOnly && !f.talks)
       .filter(f => f.named && ((f.amount && !/undisclosed|unknown/i.test(f.amount)) || (f.stage && !/undisclosed|unknown/i.test(f.stage))));
@@ -499,11 +535,13 @@ ${fresh.map((i, n) => `[${n}] ${i.title} (${i.source})\n${i.summary}`).join("\n\
 Return ONLY valid JSON, no backticks:
 {"index":0,"name":"short readable name","tagline":"One sentence on what it does","category":"one or two words","why":"One sentence on why builders should try it"}`;
   let pick = null;
+  let source = null;
   try {
     const parsed = safeJSON(await chat(prompt, "mistral-large-latest", 600), null);
     const src = fresh[parsed?.index];
     if (src && goodText(parsed.tagline, 15) && goodText(parsed.why, 15) && !looksIncomplete(parsed.tagline) && !looksIncomplete(parsed.why)) {
       pick = { name: goodText(parsed.name, 2) ? parsed.name : src.title, description: parsed.tagline, useCase: parsed.why, category: parsed.category || "", url: src.url, type: "daily", _key: src.url };
+      source = src;
     }
   } catch (err) {
     console.warn("  ⚠️  Daily tool pick failed, using the top candidate:", err.message);
@@ -511,6 +549,19 @@ Return ONLY valid JSON, no backticks:
   if (!pick) {
     const src = fresh[0];
     pick = { name: src.title.split("/").pop(), description: src.summary.replace(/\s*\(.*$/, "") || src.title, useCase: "Worth a look for builders following this space.", category: src.source, url: src.url, type: "daily", _key: src.url };
+    source = src;
+  }
+  // The daily pick is never skipped, but its copy still has to hold up to its
+  // own page: on a mismatch it falls back to the source's own headline.
+  const facts = await loadVendorFacts(pick.url);
+  const holdsUp =
+    guardModelModality(pick.description, facts) === pick.description &&
+    guardModelModality(pick.useCase, facts) === pick.useCase &&
+    guardAccessClaims(pick.description, facts) === pick.description &&
+    guardAccessClaims(pick.useCase, facts) === pick.useCase;
+  if (!holdsUp) {
+    console.warn(`  [guard] daily pick copy not supported by its own page, using the source's words: ${pick.name}`);
+    pick = sourceOnlyCopy(pick, source) || pick;
   }
   return pick;
 }
