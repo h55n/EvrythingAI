@@ -1,5 +1,6 @@
 // ai.js — Mistral summarization + signal generation
 import { Mistral } from "@mistralai/mistralai";
+import { guardModalities, hasUnsupportedModalityClaim, guardFundingRound } from "./accuracy.js";
 
 let client;
 function getClient() {
@@ -336,6 +337,7 @@ Rules:
 - signal.bullets: exactly 3 items — (1) where capital is flowing, (2) what builders should pursue, (3) risk or crowded space to avoid
 - url: copy the exact URL line of the item you used; never shorten it, never write "...", never invent one.
 - Grounding: every fact and number must come from the item's own text above. Do not add capabilities, numbers, dates or claims that are not stated. If an item's text is too thin to describe, skip it and pick another.
+- Model capabilities: never call a model an image, video or audio generator, and never say it generates, produces or outputs a medium, unless the item's text says that. Text saying a model handles or processes images, video or audio describes its input, not its output. What a model takes in and puts out is settled only by the provider's own docs; when the item does not say, describe the task it is reported to do and say nothing about input or output.
 - signal bullets: refer only to companies and trends visible in the items above; no invented counts or round names.
 - Be specific. Reference actual companies/products. No filler.`;
 
@@ -354,11 +356,20 @@ Rules:
 
     const bySrc = new Map([...rawNews, ...rawTools].map(i => [i.url, i]));
     for (const n of result.news.items) {
-      const g = guardClaims(n.summary, bySrc.get(n.url));
-      n.summary = g || n.headline;
+      const src = bySrc.get(n.url);
+      const g = guardClaims(n.summary, src);
+      const m = guardModalities(g || n.headline, src ? `${src.title} ${src.summary}` : "");
+      n.summary = m || n.headline;
+      const h = guardModalities(n.headline, src ? `${src.title} ${src.summary}` : "");
+      if (h) n.headline = h;
     }
     result.tools.items = result.tools.items.filter(t => {
       const src = bySrc.get(t.url);
+      const srcText = src ? `${src.title} ${src.summary}` : "";
+      if (hasUnsupportedModalityClaim(t.description, srcText) || hasUnsupportedModalityClaim(t.useCase, srcText)) {
+        console.warn(`  [guard] dropped tool with unsupported model capability: ${t.name}`);
+        return false;
+      }
       const d = guardClaims(t.description, src);
       const u = guardClaims(t.useCase, src);
       if (!d || !u) { console.warn(`  [guard] dropped tool with unsupported figures: ${t.name}`); return false; }
@@ -367,6 +378,8 @@ Rules:
     });
     if (result.tools.items.length < 1) throw Object.assign(new Error("AI output rejected: no grounded tools"), { code: "ECONNRESET" });
     for (const b of result.signal.bullets) if (EXTREME_RE.test(b)) throw Object.assign(new Error("AI output rejected: extreme claim in signal"), { code: "ECONNRESET" });
+    const allText = [...rawNews, ...rawTools].map(i => `${i.title} ${i.summary}`).join(" ");
+    for (const b of result.signal.bullets) if (hasUnsupportedModalityClaim(b, allText)) throw Object.assign(new Error("AI output rejected: unsupported model capability in signal"), { code: "ECONNRESET" });
 
     // Ensure type:"new" on all tool items
     if (result.tools?.items) {
@@ -413,10 +426,11 @@ function headlineFallbackItem(src) {
   if (company.length < 2) return null;
   const amount = (text.match(/[$€£]\s?\d+(?:[.,]\d+)?\s?(?:m|b|mn|bn|million|billion)\b/i) || [""])[0].replace(/\s+/g, " ").trim();
   const stage = (text.match(/\b(pre-seed|seed|series\s?[a-f]|growth round|debt financing)\b/i) || [""])[0];
+  const rounded = guardFundingRound({ company, stage: stage ? stage[0].toUpperCase() + stage.slice(1) : "" }, text);
   return {
     company,
     amount,
-    stage: stage ? stage[0].toUpperCase() + stage.slice(1) : "",
+    stage: rounded.stage,
     investors: "",
     description: String(src.summary || title).trim(),
     url: src.url,
@@ -430,7 +444,7 @@ async function pickFundingPass(rawFunding, rawNews, seen = {}, isSeenFn = () => 
   const pool = [...rawFunding, ...rawNews].filter(i => DEAL_RE.test(`${i.title} ${i.summary}`) && !AGG_RE.test(i.title) && !isSeenFn(seen, i.url, i.title)).slice(0, 25);
   if (pool.length === 0) return { items: [], pool };
   console.log(`  AI: picking funding and deals from ${pool.length} candidates...`);
-  const prompt = `Below are recent headlines that mention funding rounds or deals. Pick up to 3 that are each about ONE named company that RAISED a stated amount of money or was acquired, relevant to AI and tech builders and investors. Skip market summaries, quarterly or global statistics, rankings and reports. Use only facts stated in the text. "amount" is the money RAISED, never a valuation. If the text gives only a valuation, offers or talks (not a completed raise), skip that item. If the stage or investor is not stated, write "undisclosed". Investors must be copied in full from the text.
+  const prompt = `Below are recent headlines that mention funding rounds or deals. Pick up to 3 that are each about ONE named company that RAISED a stated amount of money or was acquired, relevant to AI and tech builders and investors. Skip market summaries, quarterly or global statistics, rankings and reports. Use only facts stated in the text. "amount" is the money RAISED, never a valuation. If the text gives only a valuation, offers or talks (not a completed raise), skip that item. If the stage or investor is not stated, write "undisclosed". Investors must be copied in full from the text. A raise can come in across several rounds: when the text says the total was raised over more than one round, never label that whole total with a single round. Keep the total in "amount" and put the multi-round wording the text uses (for example "across three rounds") in "stage", naming one round only when the text says the amount belongs to that round alone.
 
 ${pool.map((i, n) => `[${n}] ${i.title} (${i.source})\n${i.summary}`).join("\n\n")}
 
@@ -455,7 +469,8 @@ Return ONLY valid JSON, no backticks:
         const inv = String(f.investors || "").trim();
         const invOk = inv && !looksIncomplete(inv) && text.toLowerCase().includes(inv.toLowerCase().split(/[,&]| and /)[0].trim().slice(0, 14));
         const clean = v => (/^(undisclosed|unknown|n\/a|none)$/i.test(String(v || "").trim()) ? "" : v);
-        return { ...f, named, valuationOnly, talks, stage: clean(f.stage), investors: invOk ? clean(f.investors) : "", amount: amountOk ? f.amount : "undisclosed", description: guardClaims(f.description, src), url: src.url, _key: src.url };
+        const item = { ...f, named, valuationOnly, talks, stage: clean(f.stage), investors: invOk ? clean(f.investors) : "", amount: amountOk ? f.amount : "undisclosed", description: guardClaims(f.description, src), url: src.url, _key: src.url };
+        return guardFundingRound(item, text);
       })
       
       .filter(f => !looksIncomplete(f.description))
@@ -591,6 +606,7 @@ Rules: each bullet is one full sentence of at least 12 words. Name only companie
       if (!Array.isArray(b) || b.length !== 3) continue;
       if (!b.every(x => goodText(x, 30) && !looksIncomplete(x) && !EXTREME_RE.test(x))) continue;
       if (!b.every(x => isGrounded(x, source))) continue;
+      if (b.some(x => hasUnsupportedModalityClaim(x, source))) continue;
       const srcLow = source.toLowerCase();
       const badDeal = b.some(x => (x.match(DEAL_WORDS) || []).some(w => !srcLow.includes(w.toLowerCase().slice(0, 5))));
       if (badDeal) continue;
