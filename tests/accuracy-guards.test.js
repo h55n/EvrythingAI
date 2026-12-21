@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasUnsupportedModalityClaim, guardModalities, fundingSpansRounds, guardFundingRound } from '../accuracy.js';
+import { hasUnsupportedModalityClaim, guardModalities, fundingSpansRounds, guardFundingRound, guardDealStatus } from '../accuracy.js';
 
 // The 17 December 2026 edition called Muse Ember 1.1 an image/video generator.
 // Meta's docs list multimodal input with text-only output, and the feed item only
@@ -59,4 +59,56 @@ test('a single-round raise keeps its round', () => {
 test('a stage that is not a round name is left alone', () => {
   const item = { company: 'All Purpose', amount: '$180M', stage: 'growth round' };
   assert.equal(guardFundingRound(item, allPurpose).stage, 'growth round');
+});
+
+// The 20 December 2026 edition listed TaskGenie as "undisclosed (acquired)".
+// Truecaller's own release says it has entered into an agreement to acquire the
+// company, with the deal expected to close in early 2027.
+const truecallerRelease = "Truecaller enters into an agreement to acquire TaskGenie Pvt. Ltd / hiRobin, the personal AI agent for your calls. The aim is to close the transaction early 2027 and it will be financed with existing cash reserves.";
+const taskGenieItem = {
+  company: 'TaskGenie',
+  amount: 'undisclosed',
+  stage: 'acquired',
+  description: 'Bengaluru AI startup behind the AI call agent hiRobin, acquired by Truecaller to enhance its voice-AI capabilities.',
+};
+
+test('an agreed acquisition is not published as a completed one', () => {
+  const fixed = guardDealStatus(taskGenieItem, truecallerRelease);
+  assert.equal(fixed.stage, 'Pending acquisition');
+  assert.equal(fixed.description, 'Bengaluru AI startup behind the AI call agent hiRobin, agreed to be acquired by Truecaller to enhance its voice-AI capabilities.');
+});
+
+test('a status word with no status in the source drops the deal', () => {
+  const src = 'TaskGenie raises $5M seed led by Accel to build hiRobin, its AI call assistant.';
+  assert.equal(guardDealStatus(taskGenieItem, src), null);
+});
+
+test('a completed acquisition named as completed is left alone', () => {
+  const src = 'Truecaller completed its acquisition of TaskGenie on 18 December after clearing regulatory review.';
+  assert.deepEqual(guardDealStatus({ ...taskGenieItem, description: 'Bengaluru AI startup behind hiRobin, acquired by Truecaller.' }, src).stage, 'acquired');
+});
+
+test('a raise with no status word is untouched', () => {
+  const item = { company: 'Acme', amount: '$40M', stage: 'Series B', description: 'Builds agent tooling for insurers.' };
+  const src = 'Acme raised a $40M Series B led by Sequoia to build agent tooling for insurers.';
+  assert.deepEqual(guardDealStatus(item, src), item);
+});
+
+test('copy that already says the deal is pending keeps its wording', () => {
+  const src = 'Truecaller has agreed to acquire TaskGenie, the deal expected to close in early 2027.';
+  const item = { company: 'TaskGenie', amount: 'undisclosed', stage: '', description: 'Truecaller has agreed to acquire TaskGenie, with the deal expected to close in early 2027.' };
+  const fixed = guardDealStatus(item, src);
+  assert.equal(fixed.stage, 'Pending acquisition');
+  assert.equal(fixed.description, item.description);
+});
+
+test('a planned IPO is not published as a completed one', () => {
+  const src = 'Acme filed for an IPO expected in 2027, the company said in its filing.';
+  const fixed = guardDealStatus({ company: 'Acme', amount: '', stage: 'IPO', description: 'Files for an IPO.' }, src);
+  assert.equal(fixed.stage, 'Pending IPO');
+  assert.equal(fixed.description, src);
+});
+
+test('no item means no item', () => {
+  assert.equal(guardDealStatus(null, truecallerRelease), null);
 });
