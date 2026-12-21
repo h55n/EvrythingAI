@@ -318,3 +318,78 @@ function namesRound(source, label) {
   const want = label.toLowerCase().replace(/[\s-]+/g, " ").replace(/ /g, "\\s*");
   return new RegExp(`\\b${want}\\b`, "i").test(source.toLowerCase().replace(/[\s-]+/g, " "));
 }
+
+// ── Deal status ─────────────────────────────────────────────────
+// A round label says how a deal is funded, never whether it has closed. On
+// 20 December the newsletter listed TaskGenie as "undisclosed (acquired)" when
+// the company's own release said an agreement to acquire had been signed, with
+// the deal expected to close in early 2027. These checks make a status word
+// earn its place the same way a round label does.
+const STATUS_CLAIM = /\b(?:acquir(?:e|es|ed|ing)|acquisitions?|mergers?|merges?|merged|ipo|initial public offering)\b/i;
+// The source may describe the deal in plainer words than the copy does.
+const SOURCE_STATUS = /\b(?:acquir(?:e|es|ed|ing)|acquisitions?|mergers?|merges?|merged|ipo|initial public offering|buyout|agreed to buy|to buy|bought|purchases?|purchased)\b/i;
+const PENDING_DEAL = /\b(?:agreement to acquire|agreed to acquire|has agreed|to acquire|plans? to acquire|expected to close|expects? to close|expected in (?:early )?\d{4}|aim(?:s)? to close|will close|agreed to buy|plans? to (?:close|buy|complete|finali[sz]e)|by (?:early|late) \d{4}|filed for an? ipo|plans? an? ipo|planned ipo|ipo (?:expected|planned)|subject to (?:closing|approval|regulatory)|pending)\b/i;
+const COMPLETED_DEAL = /\b(?:completed|completes|has closed|closed the (?:deal|acquisition|transaction)|finali[sz]ed|has acquired|now owns)\b/i;
+const PENDING_WORDING = /\b(?:agreed|agreement|pending|plans?|planned|to close|will close|expected to close|subject to (?:closing|approval|regulatory))\b/i;
+
+/** True when the copy states the deal as done rather than as agreed. */
+function statesCompleted(text) {
+  const t = String(text || "");
+  return /\b(?:has|have|had|was|were|is|are)\s+(?:been\s+)?acquired\b/i.test(t)
+    || /(?<!be )\bacquired by\b/i.test(t)
+    || /\bacquisition\b/i.test(t)
+    || /\bmergers?\b|\bmerged\b/i.test(t)
+    || /\bipo\b|initial public offering/i.test(t);
+}
+
+function pendingStageLabel(text) {
+  if (/\bipo\b|initial public offering/i.test(text)) return "Pending IPO";
+  if (/\bmergers?\b|\bmerged\b/i.test(text)) return "Pending merger";
+  return "Pending acquisition";
+}
+
+/**
+ * Rewrite a description so an agreed deal reads as agreed. Keeps the copy when
+ * it already says pending; otherwise replaces the completed wording; and falls
+ * back to the source's own first sentence when the wording cannot be fixed
+ * without inventing something.
+ */
+function pendingDealCopy(description, source) {
+  const desc = String(description || "");
+  if (!desc) return desc;
+  if (PENDING_WORDING.test(desc)) return desc;
+  const rewritten = desc
+    .replace(/\b(?:has|have|had|was|were|is|are)\s+(?:been\s+)?acquired by\b/i, "has agreed to be acquired by")
+    .replace(/\bacquired by\b/i, "agreed to be acquired by")
+    .replace(/\bacquires\b/i, "has agreed to acquire")
+    .replace(/\bacquisition of\b/i, "agreement to acquire")
+    .replace(/\bmerger\b/i, "proposed merger");
+  if (rewritten !== desc && !statesCompleted(rewritten)) return rewritten;
+  const first = String(source || "").split(/(?<=[.!?])\s/)[0].trim();
+  return first || rewritten;
+}
+
+/**
+ * Guard 2b — deal status. A deal called acquired, an acquisition, a merger or
+ * an IPO needs that status in the source, and when the source says agreement,
+ * pending or an expected close the copy has to say so too. A round label alone
+ * never carries a status claim.
+ */
+export function guardDealStatus(item, sourceText) {
+  if (!item) return null;
+  const stage = String(item.stage || "").trim();
+  const description = String(item.description || "").trim();
+  if (!STATUS_CLAIM.test(stage) && !STATUS_CLAIM.test(description)) return item;
+  const source = String(sourceText || "");
+  if (!SOURCE_STATUS.test(source)) {
+    console.warn(`  [guard] ${item.company || "deal"}: deal status is not in the source, dropped`);
+    return null;
+  }
+  if (!PENDING_DEAL.test(source) || COMPLETED_DEAL.test(source)) return item;
+  console.warn(`  [guard] ${item.company || "deal"}: deal is agreed, not closed, stated as pending`);
+  return {
+    ...item,
+    stage: pendingStageLabel(`${stage} ${description}`),
+    description: pendingDealCopy(description, source),
+  };
+}

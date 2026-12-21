@@ -7,6 +7,7 @@ import {
   guardModelModality,
   guardAccessClaims,
   guardFundingSource,
+  guardDealStatus,
   loadVendorFacts,
   sourceOnlyCopy,
 } from "./accuracy.js";
@@ -463,7 +464,7 @@ function headlineFallbackItem(src) {
   const amount = (text.match(/[$€£]\s?\d+(?:[.,]\d+)?\s?(?:m|b|mn|bn|million|billion)\b/i) || [""])[0].replace(/\s+/g, " ").trim();
   const stage = (text.match(/\b(pre-seed|seed|series\s?[a-f]|growth round|debt financing)\b/i) || [""])[0];
   const rounded = guardFundingRound({ company, stage: stage ? stage[0].toUpperCase() + stage.slice(1) : "" }, text);
-  return guardFundingSource({
+  return guardDealStatus(guardFundingSource({
     company,
     amount,
     stage: rounded.stage,
@@ -472,7 +473,7 @@ function headlineFallbackItem(src) {
     url: src.url,
     _key: src.url,
     recap: true,
-  }, text);
+  }, text), text);
 }
 
 async function pickFundingPass(rawFunding, rawNews, seen = {}, isSeenFn = () => false) {
@@ -506,7 +507,7 @@ Return ONLY valid JSON, no backticks:
         const invOk = inv && !looksIncomplete(inv) && text.toLowerCase().includes(inv.toLowerCase().split(/[,&]| and /)[0].trim().slice(0, 14));
         const clean = v => (/^(undisclosed|unknown|n\/a|none)$/i.test(String(v || "").trim()) ? "" : v);
         const item = { ...f, named, valuationOnly, talks, stage: clean(f.stage), investors: invOk ? clean(f.investors) : "", amount: amountOk ? f.amount : "undisclosed", description: guardClaims(f.description, src), url: src.url, _key: src.url };
-        return guardFundingSource(guardFundingRound(item, text), text);
+        return guardDealStatus(guardFundingSource(guardFundingRound(item, text), text), text);
       })
       .filter(Boolean)
       .filter(f => !looksIncomplete(f.description))
