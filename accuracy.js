@@ -393,3 +393,147 @@ export function guardDealStatus(item, sourceText) {
     description: pendingDealCopy(description, source),
   };
 }
+
+// ── Daily-pick provenance ───────────────────────────────────────
+// The daily pick's link is copied out of the GitHub search pool, so the link is
+// only as trustworthy as the repository behind it. The 25 December 2026 edition
+// picked a repo named "dspy" owned by paul-wallac3470, an account registered five
+// days earlier, whose description copied the real DSPy tagline and whose README
+// offered a Windows installer. Two checks keep that shape out of the pool: a name
+// that belongs to a well-known project has to come from that project's own owner,
+// and the account behind the repo has to be old enough to have a track record.
+
+// Project name (lower case) → the owner that project actually lives under. Only
+// names that one well-known project owns are listed, so a repo sharing a generic
+// word is not caught by mistake. Add to this as more impersonations show up.
+export const CANONICAL_OWNERS = Object.freeze({
+  "dspy": "stanfordnlp",
+  "langchain": "langchain-ai",
+  "langgraph": "langchain-ai",
+  "litellm": "berriai",
+  "llama_index": "run-llama",
+  "transformers": "huggingface",
+  "diffusers": "huggingface",
+  "peft": "huggingface",
+  "trl": "huggingface",
+  "vllm": "vllm-project",
+  "ollama": "ollama",
+  "llama.cpp": "ggml-org",
+  "whisper.cpp": "ggerganov",
+  "text-generation-webui": "oobabooga",
+  "stable-diffusion-webui": "automatic1111",
+  "comfyui": "comfyanonymous",
+  "autogen": "microsoft",
+  "semantic-kernel": "microsoft",
+  "crewai": "crewaiinc",
+  "aider": "aider-ai",
+  "continue": "continuedev",
+  "open-webui": "open-webui",
+  "lobe-chat": "lobehub",
+  "n8n": "n8n-io",
+  "langflow": "langflow-ai",
+  "dify": "langgenius",
+  "flowise": "flowiseai",
+  "gradio": "gradio-app",
+  "streamlit": "streamlit",
+  "ray": "ray-project",
+  "mlflow": "mlflow",
+  "uv": "astral-sh",
+  "ruff": "astral-sh",
+  "fastapi": "fastapi",
+  "pydantic": "pydantic",
+  "next.js": "vercel",
+  "react": "facebook",
+  "vue": "vuejs",
+  "svelte": "sveltejs",
+  "tailwindcss": "tailwindlabs",
+  "supabase": "supabase",
+  "pytorch": "pytorch",
+  "tensorflow": "tensorflow",
+  "unsloth": "unslothai",
+  "axolotl": "axolotl-ai-cloud",
+  "guidance": "guidance-ai",
+  "whisper": "openai",
+  "qwen": "qwenlm",
+  "mistral-inference": "mistralai",
+});
+
+// The impersonating account above was five days old when the newsletter linked it.
+// Thirty days is long enough that a drive-by account cannot clear the bar and short
+// enough that genuine new projects still get picked.
+export const MIN_OWNER_ACCOUNT_AGE_DAYS = 30;
+
+/** Owner and repo name from a github.com URL, lower cased. Null for anything else. */
+export function repoOwnerAndName(url, title = "") {
+  const match = String(url || "").match(/^https?:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)/i);
+  if (match) {
+    return { owner: match[1].toLowerCase(), name: match[2].replace(/\.git$/i, "").toLowerCase() };
+  }
+  if (url) return null; // a non-GitHub link (Hugging Face and the like) has no owner to check
+  const bare = String(title || "").trim().match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  return bare ? { owner: bare[1].toLowerCase(), name: bare[2].toLowerCase() } : null;
+}
+
+/** True when a repo carries a well-known project's name but sits under another owner. */
+export function isImpersonatingRepo(url, title) {
+  const repo = repoOwnerAndName(url, title);
+  if (!repo) return false;
+  const canonical = CANONICAL_OWNERS[repo.name];
+  return Boolean(canonical) && repo.owner !== canonical;
+}
+
+/** True when the account is younger than the floor, or its age cannot be read. */
+export function ownerAccountTooNew(createdAt, now = Date.now()) {
+  const created = Date.parse(String(createdAt || ""));
+  if (!Number.isFinite(created)) return true;
+  return (now - created) / 86400000 < MIN_OWNER_ACCOUNT_AGE_DAYS;
+}
+
+/**
+ * Drop pool items whose repository cannot be trusted. Name collisions with a
+ * well-known project are rejected outright; GitHub items also have the account
+ * behind them checked, and an account that cannot be read is rejected rather
+ * than waved through. Non-GitHub items pass untouched.
+ */
+export async function filterTrustedRepos(items = [], { fetchUser = null, now = Date.now(), log = () => {} } = {}) {
+  const kept = [];
+  const rejected = [];
+  const accounts = new Map();
+  for (const item of items) {
+    const repo = repoOwnerAndName(item?.url, item?.title);
+    if (!repo) {
+      kept.push(item);
+      continue;
+    }
+    if (isImpersonatingRepo(item.url, item.title)) {
+      rejected.push({ item, reason: `uses ${CANONICAL_OWNERS[repo.name]}'s project name ${repo.name} under another owner` });
+      continue;
+    }
+    if (!fetchUser) {
+      kept.push(item);
+      continue;
+    }
+    if (!accounts.has(repo.owner)) {
+      let account = null;
+      try {
+        account = await fetchUser(repo.owner);
+      } catch {
+        account = null;
+      }
+      accounts.set(repo.owner, account);
+    }
+    const account = accounts.get(repo.owner);
+    if (!account) {
+      rejected.push({ item, reason: `owner ${repo.owner} could not be verified` });
+      continue;
+    }
+    if (ownerAccountTooNew(account.created_at, now)) {
+      const days = Math.floor((now - Date.parse(account.created_at)) / 86400000);
+      rejected.push({ item, reason: `owner ${repo.owner} account is ${Number.isFinite(days) ? `${days} days` : "unreadably"} old (floor ${MIN_OWNER_ACCOUNT_AGE_DAYS})` });
+      continue;
+    }
+    kept.push({ ...item, owner: repo.owner });
+  }
+  for (const entry of rejected) log(entry.item, entry.reason);
+  return { kept, rejected };
+}

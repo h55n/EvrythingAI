@@ -1,5 +1,6 @@
 // sources.js — RSS + web data collection
 import Parser from "rss-parser";
+import { filterTrustedRepos } from "./accuracy.js";
 
 const parser = new Parser({
   timeout: 15000,
@@ -165,14 +166,22 @@ export async function collectToolPool() {
     getJSON("https://huggingface.co/api/spaces?sort=trendingScore&limit=12"),
   ]);
   const out = [];
+  const github = [];
   for (const rr of [repos, repos2, repos3]) {
     if (rr.status === "fulfilled") {
       for (const r of rr.value.items || []) {
-        if (!r.description || out.some(o => o.url === r.html_url)) continue;
-        out.push({ title: r.full_name, summary: `${r.description} (${r.stargazers_count} stars, GitHub)`.slice(0, 300), url: r.html_url, date: r.created_at, source: "GitHub" });
+        if (!r.description || github.some(o => o.url === r.html_url)) continue;
+        github.push({ title: r.full_name, summary: `${r.description} (${r.stargazers_count} stars, GitHub)`.slice(0, 300), url: r.html_url, date: r.created_at, source: "GitHub" });
       }
     } else console.warn("  [warn] GitHub pool failed:", rr.reason?.message);
   }
+  // A search hit is only a name and a description. Check the owner behind each repo
+  // before it can reach the daily pick (see the provenance checks in accuracy.js).
+  const { kept } = await filterTrustedRepos(github, {
+    fetchUser: login => getJSON(`https://api.github.com/users/${encodeURIComponent(login)}`, gh).catch(() => null),
+    log: (item, reason) => console.warn(`  [trust] dropped ${item.title}: ${reason}`),
+  });
+  out.push(...kept);
   if (spaces.status === "fulfilled") {
     for (const m of spaces.value || []) {
       out.push({ title: m.id, summary: `Trending Hugging Face Space${m.cardData?.title ? `: ${m.cardData.title}` : ""}, ${m.likes ?? 0} likes.`, url: `https://huggingface.co/spaces/${m.id}`, date: m.lastModified || "", source: "Hugging Face Spaces" });
