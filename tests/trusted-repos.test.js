@@ -112,3 +112,16 @@ test('a .git suffix and a plain URL still resolve to the same repo', () => {
   assert.deepEqual(repoOwnerAndName('https://github.com/stanfordnlp/dspy.git'), { owner: 'stanfordnlp', name: 'dspy' });
   assert.equal(repoOwnerAndName('https://dspy.ai/current/'), null);
 });
+
+test('a repo named after an Object.prototype member is not treated as impersonating', async () => {
+  // CANONICAL_OWNERS is a plain object, so a name like "constructor" or "__proto__" used to read
+  // straight through the prototype and match a function that no owner could equal.
+  for (const name of ['constructor', '__proto__', 'hasOwnProperty']) {
+    const url = `https://github.com/someoneelse/${name}`;
+    assert.equal(isImpersonatingRepo(url, `someoneelse/${name}`), false, name);
+  }
+  const named = { title: 'someoneelse/constructor', url: 'https://github.com/someoneelse/constructor', date: '2026-12-24T00:00:00Z', source: 'GitHub' };
+  const { kept, rejected } = await filterTrustedRepos([named], { fetchUser, now });
+  assert.equal(rejected.length, 0);
+  assert.equal(kept.length, 1);
+});
