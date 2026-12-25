@@ -474,12 +474,18 @@ export function repoOwnerAndName(url, title = "") {
   return bare ? { owner: bare[1].toLowerCase(), name: bare[2].toLowerCase() } : null;
 }
 
+// Object.hasOwn, not a plain lookup: CANONICAL_OWNERS inherits from Object.prototype, so a repo
+// named "constructor" or "__proto__" would otherwise match a function that is not an owner at all.
+function canonicalOwner(name) {
+  return Object.hasOwn(CANONICAL_OWNERS, name) ? CANONICAL_OWNERS[name] : null;
+}
+
 /** True when a repo carries a well-known project's name but sits under another owner. */
 export function isImpersonatingRepo(url, title) {
   const repo = repoOwnerAndName(url, title);
   if (!repo) return false;
-  const canonical = CANONICAL_OWNERS[repo.name];
-  return Boolean(canonical) && repo.owner !== canonical;
+  const canonical = canonicalOwner(repo.name);
+  return canonical !== null && repo.owner !== canonical;
 }
 
 /** True when the account is younger than the floor, or its age cannot be read. */
@@ -506,7 +512,7 @@ export async function filterTrustedRepos(items = [], { fetchUser = null, now = D
       continue;
     }
     if (isImpersonatingRepo(item.url, item.title)) {
-      rejected.push({ item, reason: `uses ${CANONICAL_OWNERS[repo.name]}'s project name ${repo.name} under another owner` });
+      rejected.push({ item, reason: `uses ${canonicalOwner(repo.name)}'s project name ${repo.name} under another owner` });
       continue;
     }
     if (!fetchUser) {
