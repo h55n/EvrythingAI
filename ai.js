@@ -10,6 +10,7 @@ import {
   guardDealStatus,
   loadVendorFacts,
   sourceOnlyCopy,
+  isImpersonatingRepo,
 } from "./accuracy.js";
 
 let client;
@@ -526,7 +527,11 @@ Return ONLY valid JSON, no backticks:
 
 // ── Daily useful tool — chosen from a real pool, never skipped ─
 export async function pickDailyToolFromPool(pool, seen = {}, isSeenFn = () => false) {
-  const fresh = pool.filter(i => !isSeenFn(seen, i.url, i.title) && !NON_LATIN.test(`${i.title} ${i.summary}`)).slice(0, 20);
+  // Last line of defence: a repo that borrows a well-known project's name under
+  // another owner never reaches the pick, even if a caller skipped the pool filter.
+  const fresh = pool
+    .filter(i => !isSeenFn(seen, i.url, i.title) && !NON_LATIN.test(`${i.title} ${i.summary}`) && !isImpersonatingRepo(i.url, i.title))
+    .slice(0, 20);
   if (fresh.length === 0) return null;
   console.log(`  AI: choosing the daily useful tool from ${fresh.length} candidates...`);
   const prompt = `Pick the ONE project or model from this list that is most practically useful for AI builders or founders to try today. Use only what the list says about it.
