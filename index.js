@@ -6,6 +6,7 @@ import { collectNews, collectFunding, collectTools, collectToolPool } from "./so
 import { loadSeen, isSeen, filterUnseen, remember, saveSeen } from "./seen.js";
 import { runPipeline, appendDailyTool, generateFinalSignal, pickFunding, generateMonthlyWrap } from "./ai.js";
 import { buildEmailHTML, buildEmailText, buildMonthlyHTML, buildMonthlyText } from "./email.js";
+import { gateEdition } from "./accuracy.js";
 
 // ── Pipeline monitor (local only — gitignored) ─────────────────
 const MONITOR_FILE = new URL("./pipeline_monitor.json", import.meta.url);
@@ -159,6 +160,7 @@ function isRetryableDailyError(err) {
     (typeof status === "number" && status >= 500) ||
     err?.code === "ECONNRESET" ||
     err?.code === "ETIMEDOUT" ||
+    err?.code === "EDITION_GATE" ||
     /rate limit/i.test(message) ||
     /fetch failed/i.test(message)
   );
@@ -276,12 +278,33 @@ async function runDaily(resend, subscribers) {
   const tools = await appendDailyTool(toolsNoDup, poolFresh, seen, isSeen);
   const fundingFinal = { items: fundingPick.items };
 
+  // One gate over the assembled issue, before anything is written or sent. The
+  // three errors that went out on 29 and 30 December were only visible across the
+  // whole issue, not in any one item's own source: one company counted twice
+  // under two names, an investor printed as the lead of a round it only joined,
+  // and a project's own marketing figure printed as a measured result. The gate
+  // repairs what it can and refuses the issue when a problem is left, so the run
+  // retries instead of sending it.
+  const issueSources = new Map(
+    [...allNews, ...rawFunding, ...allTools, ...toolPool]
+      .filter(i => i?.url)
+      .map(i => [i.url, `${i.title || ""} ${i.summary || ""}`.trim()])
+  );
+  const logGate = message => console.warn(`  [gate] ${message}`);
+  const draft = gateEdition({ news, tools, funding: fundingFinal }, { sources: issueSources, log: logGate });
+
   // Verbatim headline fallbacks are quiet-day filler, not confirmed raises:
   // keep them out of the Signal so its capital bullet stays as it is today.
-  const signalFinal = await generateFinalSignal(news, tools, fundingPick.verbatim ? { items: [] } : fundingFinal, signal);
-  const payload = { news, tools, funding: fundingFinal, signal: signalFinal, date };
-  const html = buildEmailHTML(payload);
-  const text = buildEmailText(payload);
+  const signalFinal = await generateFinalSignal(draft.payload.news, draft.payload.tools, fundingPick.verbatim ? { items: [] } : draft.payload.funding, signal);
+  const gate = gateEdition({ ...draft.payload, signal: signalFinal, date }, { sources: issueSources, log: logGate });
+  if (!gate.ok) {
+    const err = new Error(`Edition gate rejected the issue: ${gate.problems.join("; ")}`);
+    err.code = "EDITION_GATE";
+    throw err;
+  }
+  const issue = gate.payload;
+  const html = buildEmailHTML(issue);
+  const text = buildEmailText(issue);
   const subject = `EvrythingAI — ${date}`;
   if (process.env.TEST_RECIPIENT || process.env.DRY_RUN) { mkdirSync("out", { recursive: true }); writeFileSync("out/issue.html", html); }
 
@@ -299,19 +322,19 @@ async function runDaily(resend, subscribers) {
   }
 
   // Remember what went out so tomorrow's issue is different
-  for (const n of news?.items || []) remember(seen, n.url, n.headline);
-  for (const t of tools?.items || []) remember(seen, t.url, t.name);
-  for (const f of fundingFinal.items) { remember(seen, f._key, f.company); const c = String(f.company).toLowerCase().trim(); remember(seen, "co:" + c, "co:" + c.split(/\s+/)[0]); }
+  for (const n of issue.news?.items || []) remember(seen, n.url, n.headline);
+  for (const t of issue.tools?.items || []) remember(seen, t.url, t.name);
+  for (const f of issue.funding?.items || []) { remember(seen, f._key, f.company); const c = String(f.company).toLowerCase().trim(); remember(seen, "co:" + c, "co:" + c.split(/\s+/)[0]); }
   saveSeen(seen);
 
   // Preview
   console.log("\n── CONTENT PREVIEW ─────────────────────────────────────\n");
   console.log("📰  TOP NEWS:");
-  (news?.items || []).forEach((item, i) => console.log(`    ${i+1}. ${item.headline}`));
+  (issue.news?.items || []).forEach((item, i) => console.log(`    ${i+1}. ${item.headline}`));
   console.log("\n🔧  TOOLS & MODELS:");
-  (tools?.items || []).forEach((item, i) => console.log(`    ${i+1}. ${item.name} — ${item.description}`));
+  (issue.tools?.items || []).forEach((item, i) => console.log(`    ${i+1}. ${item.name} — ${item.description}`));
   console.log("\n💰  FUNDING:");
-  (fundingFinal?.items || []).forEach(item => console.log(`    • ${item.company}${item.amount ? ` (${item.amount})` : ""}`));
+  (issue.funding?.items || []).forEach(item => console.log(`    • ${item.company}${item.amount ? ` (${item.amount})` : ""}`));
   console.log("\n📡  SIGNAL:");
   const sLabels = ["💰", "🔨", "⚠️"];
   (signalFinal?.bullets || []).forEach((b, i) => console.log(`    ${sLabels[i] || "•"} ${b}`));
