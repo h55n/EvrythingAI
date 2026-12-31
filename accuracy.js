@@ -394,6 +394,70 @@ export function guardDealStatus(item, sourceText) {
   };
 }
 
+// ── Operating status ────────────────────────────────────────────
+// A closure is not a funding event. On 31 December 2026 the 12:35 edition listed
+// Minus Zero as a fresh "$3M" and told the Signal that "capital is flowing" to
+// it, when the source was reporting that the company had shut down.
+// guardDealStatus could not catch it: that guard only fires on acquisition and
+// IPO words. These checks make a closure in the source disqualify the item as a
+// raise, and refuse a Signal bullet that turns one into new money.
+const CLOSURE = /\b(?:shut(?:s|ting)?\s+down|shut\s+its\s+doors|shut\s+up\s+shop|ceased\s+operations|ceases\s+operations|halted\s+operations|halts\s+operations|wound\s+down|winding\s+down|winds\s+down|in\s+insolvency|insolven(?:t|cy)|bankrupt(?:cy)?|in\s+administration|dissolved|in\s+liquidation|liquidat(?:es|ed|ing|ion)|laid\s+off|lays\s+off|layoffs?|pulled\s+the\s+plug|sunset(?:s|ted)?|discontinued)\b/i;
+
+// A closure of a product, a plant, a pilot or a tier is not a closure of the
+// company. The object straight after the verb decides, so "shut down its free
+// tier" and "shut down the pilot" leave the item alone.
+const CLOSURE_OBJECT = /^\s+(?:its|their|the|a|an|our)\s+([a-z0-9][a-z0-9'-]*)/i;
+const COMPANY_ITSELF = new Set(["operations", "operation", "business", "doors", "shop", "company", "firm", "startup", "start-up", "unit", "subsidiary", "trading"]);
+
+const RAISE_CLAIM = /\b(?:rais(?:e|es|ed|ing)|funding|round|backed|invests?|invested|secur(?:e|es|ed)|clos(?:e|es|ed|ing)|lands?|landed|bags?|bagged|fresh\s+capital|new\s+capital|capital\s+is\s+flowing)\b/i;
+const PRIOR_MONEY = /\b(?:had|has|have|previously|earlier|before|former)\s+(?:\w+\s+){0,2}(?:raised|secured|closed|landed|bagged)\b/i;
+
+function sentencesOf(text) {
+  return String(text || "").split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
+}
+
+/**
+ * True when the source says the company itself stopped operating. The closure
+ * has to sit in a sentence that names the company, and it must not take a
+ * product, plant or pilot as its object.
+ */
+export function companyClosedInSource(company, sourceText) {
+  const name = String(company || "").trim();
+  if (!name) return false;
+  const first = name.split(/\s+/)[0];
+  for (const sentence of sentencesOf(sourceText)) {
+    if (!mentions(sentence, name) && !(first.length > 3 && mentions(sentence, first))) continue;
+    const re = new RegExp(CLOSURE.source, "gi");
+    let match;
+    while ((match = re.exec(sentence))) {
+      const after = sentence.slice(match.index + match[0].length);
+      const object = after.match(CLOSURE_OBJECT);
+      if (object && !COMPANY_ITSELF.has(object[1].toLowerCase())) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Guard 2c — operating status. An item whose source says the company shut down
+ * or ceased operating is not a raise: drop it. The exception is copy that puts
+ * the money in the past ("had raised", "previously raised"), which is what a
+ * closure story about an old round actually says.
+ */
+export function guardOperatingStatus(item, sourceText) {
+  if (!item) return item;
+  const source = String(sourceText || "");
+  if (!source) return item;
+  const company = String(item.company || "").trim();
+  if (!company) return item;
+  if (!companyClosedInSource(company, source)) return item;
+  const copy = `${item.amount || ""} ${item.stage || ""} ${item.description || ""}`;
+  if (PRIOR_MONEY.test(copy)) return item;
+  console.warn(`  [guard] ${company}: source reports the company closed, not a raise`);
+  return null;
+}
+
 // ── Daily-pick provenance ───────────────────────────────────────
 // The daily pick's link is copied out of the GitHub search pool, so the link is
 // only as trustworthy as the repository behind it. The 25 December 2026 edition
@@ -920,6 +984,20 @@ export function gateEdition(payload, { sources = new Map(), log = () => {} } = {
     const led = guardLeadClaim(item, source);
     if (led !== item) note(`${item.company || "deal"}: the lead role was not in the source`);
     return fixText(led, ["description"], { selfPublished: false });
+  });
+
+  // (d) a closure sold as new money. The Signal is generated text and the list
+  // above it is separately sourced, so a bullet naming a company the source says
+  // has shut down, in the language of a fresh raise, refuses the issue: the
+  // wording cannot be repaired without rewriting what the model said about money.
+  bullets.forEach((bullet, index) => {
+    for (const item of fundingItems) {
+      const company = String(item?.company || "").trim();
+      if (!company || !mentions(bullet, company)) continue;
+      if (!companyClosedInSource(company, sourceFor(item?.url))) continue;
+      if (!RAISE_CLAIM.test(String(bullet))) continue;
+      problems.push(`Signal bullet ${index + 1} presents ${company} as raising money; the source reports the company shut down`);
+    }
   });
 
   return {
