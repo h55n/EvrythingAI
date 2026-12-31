@@ -7,6 +7,7 @@ import { loadSeen, isSeen, filterUnseen, remember, saveSeen } from "./seen.js";
 import { runPipeline, appendDailyTool, generateFinalSignal, pickFunding, generateMonthlyWrap } from "./ai.js";
 import { buildEmailHTML, buildEmailText, buildMonthlyHTML, buildMonthlyText } from "./email.js";
 import { gateEdition } from "./accuracy.js";
+import { loadSentRecord, rememberSent, saveSentRecord, shouldSkipSend, isRealSend } from "./sent.js";
 
 // ── Pipeline monitor (local only — gitignored) ─────────────────
 const MONITOR_FILE = new URL("./pipeline_monitor.json", import.meta.url);
@@ -232,6 +233,17 @@ async function runDaily(resend, subscribers) {
 
   console.log(`📅  Date: ${date}\n`);
 
+  // One edition per date, whatever the trigger path. A scheduled run can arrive
+  // hours late, after a manual dispatch has already sent the same day's edition;
+  // a retried attempt inside one run can arrive after a send that already
+  // succeeded. Both stop here, before a single feed is fetched.
+  const sentRecord = loadSentRecord();
+  const sendGuard = shouldSkipSend(date, { record: sentRecord });
+  if (sendGuard.skip) {
+    console.log(`⏭️   Skipping this run: ${sendGuard.reason}. Nothing was sent.\n`);
+    process.exit(0);
+  }
+
   console.log("1/3  Collecting raw data from feeds...");
   const seen = loadSeen();
   const [allNews, rawFunding, allTools, toolPool] = await Promise.all([
@@ -320,6 +332,10 @@ async function runDaily(resend, subscribers) {
     err.code = "NO_EMAIL_SENT";
     throw err;
   }
+
+  // The day's edition has gone out: record it before anything else can fail, so
+  // no later trigger for this date sends it a second time.
+  if (isRealSend()) saveSentRecord(rememberSent(sentRecord, date));
 
   // Remember what went out so tomorrow's issue is different
   for (const n of issue.news?.items || []) remember(seen, n.url, n.headline);
