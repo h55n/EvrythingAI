@@ -25,7 +25,7 @@ const JAILBREAK = /\b(?:jailbreak\w*|jail[- ]break\w*|uncensored|unfiltered|refu
 // case: the model release was the story, the round inside it was four months
 // old. If the story's own title carries no raise or deal, the item is not news
 // about a round and does not belong in the section.
-const RAISE_WORDS = /\b(rais\w*|funding|fundraise\w*|round|seed|pre[- ]seed|series\s+[a-e]|valuation|valued|backed|backing|invest\w*|deal|deals|acquir\w*|merg\w*|ipo|listing|capital|secures?|secured|lands?|landed|bags?|bagged|closes?|closed|million|billion)\b/i;
+const RAISE_WORDS = /\b(rais\w*|funding|fundraise\w*|round|seed|pre[- ]seed|series\s+[a-e]|valuation|valued|backed|backing|invest\w*|deal|deals|acquir\w*|buy|buys|bought|buying|merg\w*|stake|stakes|picks?\s+up|majority|minority|ipo|listing|capital|secures?|secured|lands?|landed|bags?|bagged|closes?|closed|million|billion|crore|lakh|cr)\b/i;
 
 const MONTHS = [
   "january", "february", "march", "april", "may", "june",
