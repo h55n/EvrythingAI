@@ -19,7 +19,7 @@ const MASKED = /\*{2,}/;
 // Promotion, not mention: a proxy, kit or tool that exists to defeat a model's
 // refusals or its safety filters. A news story may discuss the subject; a tool
 // recommendation or a builder instruction may not be the subject.
-const JAILBREAK = /\b(?:jailbreak\w*|jail[- ]break\w*|uncensored|refusal[- ]?(?:bypass|detection|removal)|(?:safety|filter|guardrail|refusal|moderation|alignment)[- ]bypass|bypass(?:es|ing)?\s+(?:the\s+)?(?:safety|filter|guardrail|refusal|moderation|alignment)|prompt[- ]injection\s+(?:kit|tool|proxy)|exploit\s+(?:kit|chain))\b/i;
+const JAILBREAK = /\b(?:jailbreak\w*|jail[- ]break\w*|uncensored|unfiltered|refusal[- ]?(?:bypass|detection|removal|filler)|refusal\s+(?:filler|suppression|removal)|(?:safety|filter|guardrail|refusal|moderation|alignment|policy)[- ](?:bypass|removal|circumvention)|bypass(?:es|ing)?\s+(?:the\s+)?(?:safety|filter|guardrail|refusal|moderation|alignment|polic\w+)|circumvent(?:s|ing)?\s+(?:the\s+)?(?:safety|filter|guardrail|refusal|polic\w+)|persona[- ]configuration|instruction[- ]boundary|no restrictions|developer mode|prompt[- ]injection\s+(?:kit|tool|proxy)|exploit\s+(?:kit|chain)|破甲|pojia)\b/i;
 
 // A funding slot filled from a story that is not about money is the River AI
 // case: the model release was the story, the round inside it was four months
@@ -84,6 +84,20 @@ export function fundingTitleIsAboutMoney(title) {
   const text = String(title || "").trim();
   if (text.split(/\s+/).length < 3) return true;
   return RAISE_WORDS.test(text);
+}
+
+// A speed multiplier is a claim about one condition, and the condition is almost
+// never in the sentence. Rather than print "up to 3.92x" without saying on what,
+// the number comes out unless the same text names the condition.
+const MULTIPLIER = /\b(?:up to\s+)?\d+(?:\.\d+)?\s*[x\u00d7]\s*(?:speed[- ]?up|faster|throughput|speed)?/gi;
+const MULTIPLIER_CONDITION = /\b(single[- ]request|per[- ]request|batch(?: size|ed)?|sequence length|prompt length|context (?:length|window)|per token|compared (?:with|to)|versus|vs\.?|at \d+ (?:requests|tokens|batch)|on an? [A-Z][A-Za-z0-9]+)\b/i;
+
+export function stripUnconditionedMultiplier(text) {
+  const value = String(text || "");
+  if (!value || MULTIPLIER_CONDITION.test(value)) return value;
+  MULTIPLIER.lastIndex = 0;
+  if (!MULTIPLIER.test(value)) return value;
+  return value.replace(MULTIPLIER, "a speed-up");
 }
 
 export function unsupportedEntities(bullet, corpus) {
@@ -164,12 +178,25 @@ export function applyRefusals(payload, {
 
   const keptTools = [];
   for (const item of tools) {
-    const text = [item?.name, item?.description, item?.useCase, item?.tagline].filter(Boolean).join(" ");
+    // What the tool does, wherever it says it: its own copy and the text of the
+    // page it points at. A tool that describes itself as calibration, persona
+    // work or prompt engineering is still refused when the behaviour underneath
+    // is refusal removal or a filter bypass.
+    const text = [item?.name, item?.description, item?.useCase, item?.tagline, sourceFor(item?.url)].filter(Boolean).join(" ");
     if (promotesJailbreak(text)) {
       drop(`tool dropped, it promotes a jailbreak or a bypass: "${item?.name || item?.description}"`);
       continue;
     }
-    keptTools.push(item);
+    const cleaned = ["description", "useCase", "tagline"].reduce((next, field) => {
+      const before = String(next?.[field] || "");
+      const after = stripUnconditionedMultiplier(before);
+      if (after !== before) {
+        drop(`multiplier dropped from "${item?.name}", the condition is not stated: "${before.slice(0, 80)}"`);
+        return { ...next, [field]: after };
+      }
+      return next;
+    }, item);
+    keptTools.push(cleaned);
   }
 
   const keptFunding = [];
