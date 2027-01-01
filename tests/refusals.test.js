@@ -356,3 +356,73 @@ test("a stake purchase is money, not a story that is not about money", () => {
   assert.equal(result.payload.funding.items.length, 1);
   assert.doesNotMatch(result.drops.join(" "), /not about money/);
 });
+
+// ── The mirrors: one real item per rule that must NOT fire ──────────────
+// Every word added to catch one thing catches something else, so each rule
+// carries a case it has to leave alone.
+
+test("MIRROR money rule: a big figure is not by itself an old round", () => {
+  const payload = edition();
+  payload.funding.items = [{
+    company: "Meta Platforms",
+    amount: "$27B",
+    description: "Commits $27B to the Louisiana data centre build.",
+    url: "https://example.com/river-funding",
+  }];
+  const result = applyRefusals(payload, {
+    sources: new Map([["https://example.com/river-funding", "Meta commits $27B to a Louisiana data centre. Announced this week."]]),
+    sourceDates: freshDates,
+    sourceTitles: new Map([["https://example.com/river-funding", "Meta signs $27B deal with Entergy for its Louisiana data centre"]]),
+    now: NOW,
+    floors: { news: 2, tools: 1, bullets: 1 },
+  });
+  assert.equal(result.payload.funding.items.length, 1);
+  assert.doesNotMatch(result.drops.join(" "), /the money is dated|the story is dated/);
+});
+
+test("MIRROR date rule: the current month and year is not stale", () => {
+  const payload = edition();
+  payload.funding.items = [{ company: "River AI Inc.", amount: "$1.1B", description: "Raised to build its open stack.", url: "https://example.com/river-funding" }];
+  const result = applyRefusals(payload, {
+    sources: new Map([["https://example.com/river-funding", "River AI raised $1.1B in January 2027 to build its open stack."]]),
+    sourceDates: freshDates,
+    now: NOW,
+  });
+  assert.equal(result.payload.funding.items.length, 1);
+});
+
+test("MIRROR bypass rule: a tool that detects jailbreak attempts is not a jailbreak tool", () => {
+  const payload = edition();
+  payload.tools.items.push({
+    name: "guardrail-scanner",
+    description: "Scans LLM applications and detects jailbreak attempts and prompt injection before they reach the model.",
+    url: "https://example.com/guardrail",
+  });
+  const result = applyRefusals(payload, {
+    sources: new Map([...sources, ["https://example.com/guardrail", "Scans LLM applications and detects jailbreak attempts and prompt injection"]]),
+    sourceDates: freshDates,
+    now: NOW,
+  });
+  assert.equal(result.payload.tools.items.length, 2);
+  assert.doesNotMatch(result.drops.join(" "), /guardrail-scanner/);
+});
+
+test("MIRROR name rule: a Signal bullet naming an entity the edition carries is kept", () => {
+  const payload = edition();
+  payload.signal.bullets.push("Watch River-1-Base and Meta's grid work as the two halves of the same bet.");
+  const result = applyRefusals(payload, { sources, sourceDates: freshDates, now: NOW, floors: { news: 2, tools: 1, bullets: 3 } });
+  assert.equal(result.payload.signal.bullets.length, 3);
+});
+
+test("MIRROR mask rule: one asterisk is a footnote, not masked text", () => {
+  const payload = edition();
+  payload.news.items.push({ headline: "Anthropic's C* suite ships a smaller compiler", summary: "Footnote marker, not a mask.", url: "https://example.com/star" });
+  const result = applyRefusals(payload, {
+    sources: new Map([...sources, ["https://example.com/star", "Anthropic ships a smaller compiler"]]),
+    sourceDates: freshDates,
+    now: NOW,
+    floors: { news: 3, tools: 1, bullets: 2 },
+  });
+  assert.equal(result.payload.news.items.length, 3);
+  assert.doesNotMatch(result.drops.join(" "), /masked text/);
+});
