@@ -51,8 +51,18 @@ const NOT_AN_ENTITY = new Set([
   "inc", "ltd", "corp", "co", "llc", "gmbh",
 ]);
 
+// A tool that detects or blocks these behaviours is not promoting them: a
+// scanner for jailbreak attempts is the opposite of a jailbreak proxy. The
+// object has to sit next to the verb, so gpt-pojia's "benchmark suites for
+// auditing filter consistency" still reads as promotion, not defence.
+// "refusal detection" is the bypass, not a defence against it, so the object of
+// the verb has to be the attack: jailbreak, prompt injection, bypass, exploit.
+const DEFENSIVE = /\b(?:detect|scan|block|flag|monitor|protect|guard|defend|defence|defense|mitigat)\w*\s+(?:\w+\s+){0,2}(?:jailbreak\w*|prompt[- ]injection|bypass\w*|exploit\w*|attacks?)\b/i;
+
 export function promotesJailbreak(text) {
-  return JAILBREAK.test(String(text || ""));
+  const value = String(text || "");
+  if (!value || !JAILBREAK.test(value)) return false;
+  return !DEFENSIVE.test(value);
 }
 
 // A fresh story can still carry old money: the River AI round was reported in

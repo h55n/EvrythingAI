@@ -226,6 +226,23 @@ async function sendToSubscribers(resend, subscribers, subject, html, text) {
   return { successCount, failCount };
 }
 
+
+// The drop list belongs where a person looks, not only in the job log: an empty
+// section with no explanation reads as a bug.
+function writeStepSummary(drops, problems, label) {
+  const path = process.env.GITHUB_STEP_SUMMARY;
+  if (!path) return;
+  const lines = [`## ${label}`, ""];
+  if (!drops?.length) {
+    lines.push("No content was dropped by the refusal rules.");
+  } else {
+    lines.push(`Dropped by the refusal rules (${drops.length}):`, "");
+    for (const item of drops) lines.push(`- ${item}`);
+  }
+  if (problems?.length) lines.push("", `Edition refused: ${problems.join("; ")}`);
+  try { appendFileSync(path, `${lines.join("\n")}\n`); } catch (err) { console.warn(`  [warn] could not write the run summary: ${err.message}`); }
+}
+
 // ── Daily pipeline ──────────────────────────────────────────────
 async function runDaily(resend, subscribers) {
   const date = new Date().toLocaleDateString("en-US", {
@@ -329,6 +346,7 @@ async function runDaily(resend, subscribers) {
   // sent: a jailbreak promotion, money older than the window, a Signal claim the
   // edition does not carry, or a headline carrying masked feed text.
   const refused = applyRefusals(gate.payload, { sources: issueSources, sourceDates: issueDates, sourceTitles: issueTitles, log: logGate });
+  writeStepSummary(refused.drops, refused.problems, `EvrythingAI ${date}`);
   if (!refused.ok) {
     const err = new Error(`Edition refused: ${refused.problems.join("; ")}`);
     err.code = "EDITION_REFUSED";
@@ -461,6 +479,7 @@ async function runMonthly(resend, subscribers) {
     err.code = "EDITION_REFUSED";
     throw err;
   }
+  writeStepSummary(wrapRefused.drops, wrapRefused.problems, `EvrythingAI ${monthLabel} Monthly Wrap`);
   const keptToolNames = new Set(wrapRefused.payload.tools.items.map(t => String(t?.name || "")));
   const keptCompanies = new Set(wrapRefused.payload.funding.items.map(f => String(f?.company || "")));
   wrap.breakoutTools = (wrap?.breakoutTools || []).filter(t => keptToolNames.has(String(t?.name || "")));
