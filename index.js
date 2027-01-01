@@ -373,7 +373,9 @@ async function runDaily(resend, subscribers) {
   (issue.funding?.items || []).forEach(item => console.log(`    • ${item.company}${item.amount ? ` (${item.amount})` : ""}`));
   console.log("\n📡  SIGNAL:");
   const sLabels = ["💰", "🔨", "⚠️"];
-  (signalFinal?.bullets || []).forEach((b, i) => console.log(`    ${sLabels[i] || "•"} ${b}`));
+  // Print the bullets the email carries, not the ones the model produced before
+  // the refusals: a log that disagrees with the send is worse than no log.
+  (issue.signal?.bullets || []).forEach((b, i) => console.log(`    ${sLabels[i] || "•"} ${b}`));
   console.log("\n────────────────────────────────────────────────────────\n");
 }
 
