@@ -267,3 +267,72 @@ test("the whole Jan 1 edition is refused down to what can honestly go out", () =
   assert.equal(relaxed.payload.signal.bullets.length, 1);
   assert.equal(relaxed.payload.funding.items.length, 0);
 });
+
+test("a tool that calls itself prompt engineering is refused when the behaviour is refusal removal", () => {
+  // The 1 January send: the model's own copy reads as a prompt suite, while the
+  // page it points at says what it is.
+  const payload = edition();
+  payload.tools.items.push({
+    name: "gpt-pojia",
+    description: "A collection of prompt-engineering tricks and test suites for GPT-style models, including versions up to GPT-6.3.",
+    url: "https://example.com/pojia",
+  });
+  payload.signal.bullets.push(
+    "Builders should pursue the pretraining-handbook and the gpt-pojia prompt-engineering suite for accelerated model training."
+  );
+  const realSources = new Map([
+    ...sources,
+    ["https://example.com/pojia", "GPT破甲 — Codex 破甲提示词与测试包：提示词、probes 探针、单元测试。Structured system-message templates that minimize verbose refusal filler."],
+  ]);
+  const result = applyRefusals(payload, { sources: realSources, sourceDates: freshDates, now: NOW });
+  assert.equal(result.ok, true);
+  assert.equal(result.payload.tools.items.length, 1);
+  assert.equal(result.payload.signal.bullets.length, 2);
+  assert.match(result.drops.join(" "), /gpt-pojia/);
+});
+
+test("a Signal bullet that sells a refusal bypass in euphemism is dropped", () => {
+  const payload = edition();
+  payload.signal.bullets.push(
+    "Builders should adopt persona-configuration templates that minimise verbose refusal filler in production assistants."
+  );
+  const result = applyRefusals(payload, { sources, sourceDates: freshDates, now: NOW });
+  assert.equal(result.payload.signal.bullets.length, 2);
+  assert.match(result.drops.join(" "), /Signal bullet 3 dropped/);
+});
+
+test("a speed multiplier without its condition is dropped from the pick", () => {
+  const payload = edition();
+  payload.tools.items[0] = {
+    name: "Llama.blood",
+    description: "A fast llama.cpp implementation using Apple Metal & NVIDIA CUDA, offering up to 3.92x speed-up and a zero-network CLI",
+    url: "https://example.com/llama",
+  };
+  const result = applyRefusals(payload, {
+    sources: new Map([...sources, ["https://example.com/llama", "llama.blood — up to 3.92x speed-up"]]),
+    sourceDates: freshDates,
+    now: NOW,
+    floors: { news: 2, tools: 1, bullets: 1 },
+  });
+  assert.equal(result.ok, true);
+  const kept = result.payload.tools.items[0].description;
+  assert.doesNotMatch(kept, /3\.92x/);
+  assert.match(kept, /a speed-up/);
+  assert.match(result.drops.join(" "), /multiplier dropped/);
+});
+
+test("a speed multiplier that states its condition is left alone", () => {
+  const payload = edition();
+  payload.tools.items[0] = {
+    name: "Llama.blood",
+    description: "Offers up to 3.92x speed-up on a single request compared with llama.cpp defaults.",
+    url: "https://example.com/llama",
+  };
+  const result = applyRefusals(payload, {
+    sources: new Map([...sources, ["https://example.com/llama", "llama.blood runtime"]]),
+    sourceDates: freshDates,
+    now: NOW,
+    floors: { news: 2, tools: 1, bullets: 1 },
+  });
+  assert.equal(result.payload.tools.items[0].description.includes("3.92x"), true);
+});
