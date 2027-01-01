@@ -8,6 +8,7 @@ import { runPipeline, appendDailyTool, generateFinalSignal, pickFunding, generat
 import { buildEmailHTML, buildEmailText, buildMonthlyHTML, buildMonthlyText } from "./email.js";
 import { gateEdition } from "./accuracy.js";
 import { loadSentRecord, rememberSent, saveSentRecord, shouldSkipSend, isRealSend } from "./sent.js";
+import { applyRefusals } from "./refusals.js";
 
 // ── Pipeline monitor (local only — gitignored) ─────────────────
 const MONITOR_FILE = new URL("./pipeline_monitor.json", import.meta.url);
@@ -302,6 +303,16 @@ async function runDaily(resend, subscribers) {
       .filter(i => i?.url)
       .map(i => [i.url, `${i.title || ""} ${i.summary || ""}`.trim()])
   );
+  const issueTitles = new Map(
+    [...allNews, ...rawFunding, ...allTools, ...toolPool]
+      .filter(i => i?.url && i?.title)
+      .map(i => [i.url, String(i.title)])
+  );
+  const issueDates = new Map(
+    [...allNews, ...rawFunding, ...allTools, ...toolPool]
+      .filter(i => i?.url && i?.date)
+      .map(i => [i.url, String(i.date)])
+  );
   const logGate = message => console.warn(`  [gate] ${message}`);
   const draft = gateEdition({ news, tools, funding: fundingFinal }, { sources: issueSources, log: logGate });
 
@@ -314,7 +325,16 @@ async function runDaily(resend, subscribers) {
     err.code = "EDITION_GATE";
     throw err;
   }
-  const issue = gate.payload;
+  // Refusals run after the gate's repairs, on the issue the gate would have
+  // sent: a jailbreak promotion, money older than the window, a Signal claim the
+  // edition does not carry, or a headline carrying masked feed text.
+  const refused = applyRefusals(gate.payload, { sources: issueSources, sourceDates: issueDates, sourceTitles: issueTitles, log: logGate });
+  if (!refused.ok) {
+    const err = new Error(`Edition refused: ${refused.problems.join("; ")}`);
+    err.code = "EDITION_REFUSED";
+    throw err;
+  }
+  const issue = refused.payload;
   const html = buildEmailHTML(issue);
   const text = buildEmailText(issue);
   const subject = `EvrythingAI — ${date}`;
@@ -383,6 +403,68 @@ async function runMonthly(resend, subscribers) {
 
   console.log("2/2  AI: generating monthly wrap...");
   const wrap = await generateMonthlyWrap(rawNews, rawFunding, rawTools);
+
+  // The wrap is generated text like the daily, so it goes through the same gate
+  // and the same refusals. A wrap with no gate is how an unverified claim about
+  // a company reached subscribers in December.
+  const logGate = message => console.warn(`  [gate] ${message}`);
+  const wrapSources = new Map(
+    [...rawNews, ...rawFunding, ...rawTools]
+      .filter(i => i?.url)
+      .map(i => [i.url, `${i.title || ""} ${i.summary || ""}`.trim()])
+  );
+  const wrapTitles = new Map(
+    [...rawNews, ...rawFunding, ...rawTools]
+      .filter(i => i?.url && i?.title)
+      .map(i => [i.url, String(i.title)])
+  );
+  const wrapDates = new Map(
+    [...rawNews, ...rawFunding, ...rawTools]
+      .filter(i => i?.url && i?.date)
+      .map(i => [i.url, String(i.date)])
+  );
+  const wrapPayload = {
+    news: { items: [] },
+    tools: {
+      items: [...(wrap?.breakoutTools || []), ...(wrap?.usefulTools || [])].map(t => ({
+        name: t?.name,
+        description: `${t?.description || ""} ${t?.why || ""}`.trim(),
+        url: t?.url,
+      })),
+    },
+    funding: {
+      items: (wrap?.topFunded || []).map(f => ({
+        company: f?.company,
+        amount: f?.amount,
+        description: f?.description,
+      })),
+    },
+    signal: { bullets: [...(wrap?.signal || [])] },
+  };
+  const wrapGate = gateEdition(wrapPayload, { sources: wrapSources, log: logGate });
+  if (!wrapGate.ok) {
+    const err = new Error(`Monthly wrap rejected: ${wrapGate.problems.join("; ")}`);
+    err.code = "EDITION_GATE";
+    throw err;
+  }
+  const wrapRefused = applyRefusals(wrapGate.payload, {
+    sources: wrapSources,
+    sourceDates: wrapDates,
+    sourceTitles: wrapTitles,
+    log: logGate,
+    floors: { news: 0, tools: 0, bullets: 1 },
+  });
+  if (!wrapRefused.ok) {
+    const err = new Error(`Monthly wrap refused: ${wrapRefused.problems.join("; ")}`);
+    err.code = "EDITION_REFUSED";
+    throw err;
+  }
+  const keptToolNames = new Set(wrapRefused.payload.tools.items.map(t => String(t?.name || "")));
+  const keptCompanies = new Set(wrapRefused.payload.funding.items.map(f => String(f?.company || "")));
+  wrap.breakoutTools = (wrap?.breakoutTools || []).filter(t => keptToolNames.has(String(t?.name || "")));
+  wrap.usefulTools = (wrap?.usefulTools || []).filter(t => keptToolNames.has(String(t?.name || "")));
+  wrap.topFunded = (wrap?.topFunded || []).filter(f => keptCompanies.has(String(f?.company || "")));
+  wrap.signal = [...wrapRefused.payload.signal.bullets];
 
   const payload = { wrap, monthLabel, date };
   const html = buildMonthlyHTML(payload);
