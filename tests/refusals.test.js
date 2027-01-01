@@ -336,3 +336,23 @@ test("a speed multiplier that states its condition is left alone", () => {
   });
   assert.equal(result.payload.tools.items[0].description.includes("3.92x"), true);
 });
+
+test("a stake purchase is money, not a story that is not about money", () => {
+  // The 1 January dry run dropped a real M&A item because the vocabulary had
+  // "acquires" and "merges" but not "buys ... stake".
+  const titles = new Map([
+    ["https://example.com/river-funding", "Honasa buys 26% stake more in Couch Commerce for Rs 85 cr"],
+  ]);
+  const payload = edition();
+  payload.funding.items = [{ company: "Couch Commerce", amount: "Rs 85 cr", description: "Honasa bought a further 26% stake.", url: "https://example.com/river-funding" }];
+  payload.signal.bullets = ["Capital is moving into Couch Commerce."];
+  const result = applyRefusals(payload, {
+    sources: new Map([["https://example.com/river-funding", "Honasa buys 26% stake more in Couch Commerce for Rs 85 cr"]]),
+    sourceDates: freshDates,
+    sourceTitles: titles,
+    now: NOW,
+    floors: { news: 2, tools: 1, bullets: 1 },
+  });
+  assert.equal(result.payload.funding.items.length, 1);
+  assert.doesNotMatch(result.drops.join(" "), /not about money/);
+});
