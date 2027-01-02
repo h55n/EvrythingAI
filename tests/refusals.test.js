@@ -426,3 +426,52 @@ test("MIRROR mask rule: one asterisk is a footnote, not masked text", () => {
   assert.equal(result.payload.news.items.length, 3);
   assert.doesNotMatch(result.drops.join(" "), /masked text/);
 });
+
+test("a headline that claims more than its own summary is refused, naming both", () => {
+  // The 2 January send, verbatim.
+  const payload = edition();
+  payload.news.items = [
+    {
+      headline: "Anthropic unintentionally shared Claude chat and location data with third-party Sift",
+      summary: "Anthropic disclosed that for over two years it sent users' Claude chat titles and location information to fraud-prevention platform Sift.",
+      url: "https://example.com/sift",
+    },
+    { headline: "Meta's data centre strains regional grids", summary: "Power demand.", url: "https://example.com/meta" },
+    { headline: "AI audits of papers spark debate", summary: "Errors against fraud.", url: "https://example.com/audit" },
+  ];
+  const logged = [];
+  const result = applyRefusals(payload, {
+    sources: new Map([["https://example.com/sift", "Anthropic sent Claude chat titles and location information to Sift"]]),
+    sourceDates: freshDates,
+    now: NOW,
+    log: m => logged.push(m),
+    floors: { news: 2, tools: 1, bullets: 2 },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.payload.news.items.length, 2);
+  const drop = result.drops.find(d => /claims more than its own summary/.test(d));
+  assert.ok(drop, "the refusal did not fire");
+  assert.match(drop, /chat and location data/, "the drop does not name the headline");
+  assert.match(drop, /chat titles/, "the drop does not name the summary");
+  assert.ok(logged.some(m => /claims more than its own summary/.test(m)));
+});
+
+test("MIRROR headline rule: a headline that keeps the summary's qualifier is kept", () => {
+  const payload = edition();
+  payload.news.items = [
+    {
+      headline: "Anthropic shared Claude chat titles, not full chats, with third-party Sift",
+      summary: "Anthropic disclosed that it sent users' Claude chat titles to fraud-prevention platform Sift.",
+      url: "https://example.com/sift",
+    },
+    { headline: "Meta's data centre strains regional grids", summary: "Power demand.", url: "https://example.com/meta" },
+  ];
+  const result = applyRefusals(payload, {
+    sources: new Map([["https://example.com/sift", "Anthropic sent Claude chat titles to Sift"]]),
+    sourceDates: freshDates,
+    now: NOW,
+    floors: { news: 2, tools: 1, bullets: 2 },
+  });
+  assert.equal(result.payload.news.items.length, 2);
+  assert.doesNotMatch(result.drops.join(" "), /claims more than its own summary/);
+});
