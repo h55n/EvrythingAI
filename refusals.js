@@ -110,6 +110,30 @@ export function stripUnconditionedMultiplier(text) {
   return value.replace(MULTIPLIER, "a speed-up");
 }
 
+// A headline may not claim more than the sentence under it. The 2 January send
+// ran "Anthropic unintentionally shared Claude chat and location data with
+// third-party Sift" over a summary that said chat titles, which a skimming
+// reader takes as full conversations. The qualifier the summary carries has to
+// survive into the headline, or the item does not go out. This runs after the
+// gate's own headline rewrites, so a rewrite is checked by the same rule.
+const NARROW_QUALIFIERS = [
+  "titles", "metadata", "headers", "subject lines", "filenames",
+  "timestamps", "snippets", "previews", "drafts",
+];
+
+export function headlineWiderThanSummary(headline, summary) {
+  const h = String(headline || "").toLowerCase();
+  const s = String(summary || "").toLowerCase();
+  if (!h || !s) return "";
+  for (const term of NARROW_QUALIFIERS) {
+    const singular = term.replace(/s$/, "");
+    if (!s.includes(term) && !s.includes(singular)) continue;
+    if (h.includes(term) || h.includes(singular)) continue;
+    return term;
+  }
+  return "";
+}
+
 export function unsupportedEntities(bullet, corpus) {
   const haystack = String(corpus || "").toLowerCase();
   const found = [];
@@ -181,6 +205,11 @@ export function applyRefusals(payload, {
   for (const item of news) {
     if (MASKED.test(String(item?.headline || ""))) {
       drop(`headline dropped, masked text from the feed: "${item?.headline}"`);
+      continue;
+    }
+    const narrow = headlineWiderThanSummary(item?.headline, item?.summary);
+    if (narrow) {
+      drop(`headline dropped, it claims more than its own summary says ${narrow}: headline "${item?.headline}" over summary "${item?.summary}"`);
       continue;
     }
     keptNews.push(item);
